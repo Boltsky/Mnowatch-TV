@@ -1,8 +1,24 @@
-import React, { useState, useEffect } from 'react';
-import { Search, X, Film, Sparkles, Flame } from 'lucide-react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { Search, X, Film, Sparkles, Flame, History, Trash2 } from 'lucide-react';
 import { MediaItem } from '../../types';
 import { api, isTrailerOrIntroUrl } from '../../services/api';
 import { TvMediaCard } from '../common/TvMediaCard';
+
+const SEARCH_HISTORY_KEY = 'munowatch_search_history';
+const MAX_SEARCH_HISTORY = 12;
+
+const loadSearchHistory = (): string[] => {
+  try {
+    const raw = localStorage.getItem(SEARCH_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).slice(0, MAX_SEARCH_HISTORY)
+      : [];
+  } catch {
+    return [];
+  }
+};
 
 const isTrailerOnly = (item: MediaItem) => {
   if (!item.streamUrl) return false;
@@ -19,10 +35,59 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ trendingMovies = [],
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<MediaItem[]>([]);
   const [loading, setLoading] = useState(false);
-  const [showTvKeyboard, setShowTvKeyboard] = useState(false);
+  const [searchHistory, setSearchHistory] = useState<string[]>(() => loadSearchHistory());
+  const lastHistoryRecordRef = useRef<{ term: string; at: number }>({ term: '', at: 0 });
   const [recommendations, setRecommendations] = useState<MediaItem[]>(() =>
     (trendingMovies || []).filter(i => !isTrailerOnly(i))
   );
+
+  const saveSearchTerm = useCallback((rawTerm: string) => {
+    const term = rawTerm.trim();
+    if (term.length < 2) return;
+
+    const now = Date.now();
+    const prevRecord = lastHistoryRecordRef.current;
+
+    setSearchHistory(prev => {
+      const lower = term.toLowerCase();
+      let filtered = prev.filter(item => item.toLowerCase() !== lower);
+
+      // Avoid saving partial typing prefixes added right before completing a word
+      if (
+        prevRecord.term &&
+        now - prevRecord.at < 6000 &&
+        lower.startsWith(prevRecord.term.toLowerCase()) &&
+        lower !== prevRecord.term.toLowerCase()
+      ) {
+        filtered = filtered.filter(item => item.toLowerCase() !== prevRecord.term.toLowerCase());
+      }
+
+      const updated = [term, ...filtered].slice(0, MAX_SEARCH_HISTORY);
+      try {
+        localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(updated));
+      } catch {}
+      return updated;
+    });
+
+    lastHistoryRecordRef.current = { term, at: now };
+  }, []);
+
+  const removeHistoryItem = (termToRemove: string) => {
+    setSearchHistory(prev => {
+      const updated = prev.filter(item => item.toLowerCase() !== termToRemove.toLowerCase());
+      try {
+        localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(updated));
+      } catch {}
+      return updated;
+    });
+  };
+
+  const clearAllHistory = () => {
+    setSearchHistory([]);
+    try {
+      localStorage.removeItem(SEARCH_HISTORY_KEY);
+    } catch {}
+  };
 
   // Sync recommendations from trendingMovies prop or fallback fetch on mount
   useEffect(() => {
@@ -51,41 +116,45 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ trendingMovies = [],
       return;
     }
 
-    const timer = setTimeout(async () => {
+    const activeQuery = query;
+    const searchTimer = setTimeout(async () => {
       setLoading(true);
-      const items = await api.search(query);
+      const items = await api.search(activeQuery);
       const cleanItems = (items || []).filter(i => !isTrailerOnly(i));
       setResults(cleanItems);
       setLoading(false);
     }, 250);
 
-    return () => clearTimeout(timer);
-  }, [query]);
+    // Record query to history after user pauses typing
+    const historyTimer = setTimeout(() => {
+      saveSearchTerm(activeQuery);
+    }, 1400);
 
-  const tvKeyboardKeys = [
-    ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'],
-    ['Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'],
-    ['A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L'],
-    ['Z', 'X', 'C', 'V', 'B', 'N', 'M', 'SPACE', 'BACKSPACE']
-  ];
+    return () => {
+      clearTimeout(searchTimer);
+      clearTimeout(historyTimer);
+    };
+  }, [query, saveSearchTerm]);
 
-  const handleKeyPress = (key: string) => {
-    if (key === 'SPACE') {
-      setQuery(prev => prev + ' ');
-    } else if (key === 'BACKSPACE') {
-      setQuery(prev => prev.slice(0, -1));
-    } else {
-      setQuery(prev => prev + key);
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (query.trim()) {
+      saveSearchTerm(query);
     }
   };
 
-  const quickFilters = ['VJ Junior', 'VJ Emmy', 'VJ ICEP', 'VJ Jingo', 'VJ Ulio', 'VJ Soul', 'Uncle T', 'Martin K', 'Heavy Q', 'MK Kisuule', 'Action', 'Series', '2025', '2024'];
+  const handleResultClick = (item: MediaItem) => {
+    if (query.trim()) {
+      saveSearchTerm(query);
+    }
+    onItemClick(item);
+  };
 
   return (
     <div className="min-h-screen bg-[#010318] text-white p-4 sm:p-6 md:p-8 pb-24 md:pb-12 animate-fadeIn">
-      {/* Search Bar Input */}
+      {/* Search Bar Input & Search History */}
       <div className="max-w-2xl mx-auto space-y-4">
-        <div className="relative flex items-center">
+        <form onSubmit={handleSubmit} className="relative flex items-center">
           <Search className="absolute left-4 w-5 h-5 text-[#10B981] pointer-events-none" />
           <input
             type="text"
@@ -97,53 +166,70 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ trendingMovies = [],
           />
           {query && (
             <button
+              type="button"
               onClick={() => setQuery('')}
               className="absolute right-4 p-1.5 rounded-full hover:bg-white/10 text-[#94A3B8] hover:text-white"
+              aria-label="Clear search"
             >
               <X className="w-4 h-4" />
             </button>
           )}
-        </div>
+        </form>
 
-        {/* Quick VJ & Genre Filter Tags */}
-        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 justify-center">
-          {quickFilters.map((tag) => (
-            <button
-              key={tag}
-              onClick={() => setQuery(tag)}
-              className="px-2.5 sm:px-3 py-1 rounded-full bg-[#0A192F] hover:bg-[#10B981]/20 text-[#94A3B8] hover:text-[#34D399] border border-[#1E293B] hover:border-[#10B981]/50 text-xs font-semibold transition-all active:scale-95"
-            >
-              {tag}
-            </button>
-          ))}
-          <button
-            onClick={() => setShowTvKeyboard(!showTvKeyboard)}
-            className="hidden sm:inline-flex px-3 py-1 rounded-full bg-[#10B981]/15 text-[#10B981] border border-[#10B981]/40 text-xs font-semibold ml-2 hover:bg-[#10B981]/25 transition-all"
-          >
-            {showTvKeyboard ? 'Hide TV Keys' : 'TV Remote Keys'}
-          </button>
-        </div>
+        {/* Search History Section */}
+        {searchHistory.length > 0 ? (
+          <div className="space-y-2.5 pt-1">
+            <div className="flex items-center justify-between px-1">
+              <span className="text-xs font-bold uppercase tracking-wider text-[#94A3B8] flex items-center gap-1.5">
+                <History className="w-3.5 h-3.5 text-[#10B981]" />
+                Search History
+              </span>
+              <button
+                type="button"
+                onClick={clearAllHistory}
+                className="text-xs font-semibold text-[#94A3B8] hover:text-red-400 flex items-center gap-1 transition-colors"
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>Clear</span>
+              </button>
+            </div>
 
-        {/* On-screen TV Keypad for Remote Control / TV Users */}
-        {showTvKeyboard && (
-          <div className="p-3 sm:p-4 rounded-2xl bg-[#0A192F] border border-[#132845] space-y-2 max-w-xl mx-auto shadow-2xl">
-            {tvKeyboardKeys.map((row, rIdx) => (
-              <div key={rIdx} className="flex justify-center gap-1 sm:gap-2">
-                {row.map((k) => (
+            <div className="flex flex-wrap items-center gap-2">
+              {searchHistory.map((term) => (
+                <div
+                  key={term}
+                  className="group flex items-center rounded-full bg-[#0A192F] hover:bg-[#10B981]/15 border border-[#1E293B] hover:border-[#10B981]/50 transition-all"
+                >
                   <button
-                    key={k}
-                    onClick={() => handleKeyPress(k)}
-                    className={`py-1.5 sm:py-2 px-2 sm:px-3 rounded-lg font-bold text-xs sm:text-sm border transition-all active:scale-95 ${
-                      k === 'SPACE' || k === 'BACKSPACE'
-                        ? 'bg-[#10B981] text-black border-[#10B981] px-3 sm:px-4 text-xs font-black'
-                        : 'bg-[#132845] hover:bg-[#10B981]/20 text-white border-transparent hover:border-[#10B981]/50'
-                    }`}
+                    type="button"
+                    onClick={() => {
+                      setQuery(term);
+                      saveSearchTerm(term);
+                    }}
+                    className="flex items-center gap-1.5 pl-3 pr-1.5 py-1.5 text-xs font-semibold text-[#CBD5E1] group-hover:text-[#34D399]"
                   >
-                    {k}
+                    <History className="w-3 h-3 text-[#64748B] group-hover:text-[#10B981]" />
+                    <span>{term}</span>
                   </button>
-                ))}
-              </div>
-            ))}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      removeHistoryItem(term);
+                    }}
+                    className="pr-2.5 pl-1 py-1.5 text-[#64748B] hover:text-red-400 transition-colors"
+                    aria-label={`Remove "${term}" from search history`}
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center justify-center gap-1.5 text-xs text-[#64748B] pt-0.5">
+            <History className="w-3.5 h-3.5" />
+            <span>Your recent searches will appear here</span>
           </div>
         )}
       </div>
@@ -192,7 +278,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ trendingMovies = [],
           <div className="flex flex-col items-center justify-center py-16 text-center space-y-2">
             <Film className="w-12 h-12 text-[#1E293B] mb-2" />
             <p className="text-white font-semibold">No movies or series found for "{query}"</p>
-            <p className="text-[#94A3B8] text-xs">Try searching by VJ name (Junior, Emmy, Jingo, Ice P) or category.</p>
+            <p className="text-[#94A3B8] text-xs">Try searching by movie title, genre, or VJ name.</p>
           </div>
         )}
 
@@ -209,7 +295,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ trendingMovies = [],
                 <TvMediaCard
                   key={item.id}
                   item={item}
-                  onClick={() => onItemClick(item)}
+                  onClick={() => handleResultClick(item)}
                   cardWidth="w-full"
                 />
               ))}

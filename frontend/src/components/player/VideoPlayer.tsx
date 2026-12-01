@@ -12,15 +12,31 @@ interface VideoPlayerProps {
   item: MediaItem;
   episode?: Episode;
   initialServer?: PlaybackServer;
+  initialTime?: number;
   onBack: () => void;
   onSelectMovie?: (item: MediaItem) => void;
   onPlayEpisode?: (item: MediaItem, episode: Episode) => void;
+  onProgressUpdate?: (info: { currentTime: number; duration: number; progress: number; ended?: boolean }) => void;
 }
 
-export const VideoPlayer: React.FC<VideoPlayerProps> = ({ item, episode, initialServer, onBack, onSelectMovie, onPlayEpisode }) => {
+export const VideoPlayer: React.FC<VideoPlayerProps> = ({
+  item,
+  episode,
+  initialServer,
+  initialTime,
+  onBack,
+  onSelectMovie,
+  onPlayEpisode,
+  onProgressUpdate
+}) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const hlsRef = useRef<Hls | null>(null);
+  const hasRestoredTimeRef = useRef<boolean>(false);
+  const lastSavedProgressAtRef = useRef<number>(0);
+  const latestPlaybackRef = useRef<{ currentTime: number; duration: number }>({ currentTime: 0, duration: 0 });
+  const onProgressUpdateRef = useRef(onProgressUpdate);
+  onProgressUpdateRef.current = onProgressUpdate;
 
   // Stateful current episode and series seasons for seamless next episode transitions
   const [currentEpisode, setCurrentEpisode] = useState<Episode | undefined>(episode);
@@ -327,20 +343,64 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({ item, episode, initial
     };
   }, [activeStreamUrl]);
 
+  // Reset resume seek guard when stream or episode changes
+  useEffect(() => {
+    hasRestoredTimeRef.current = false;
+    latestPlaybackRef.current = { currentTime: 0, duration: 0 };
+  }, [activeStreamUrl, currentEpisode?.id]);
+
   // Video event listeners
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
 
+    const emitProgress = (force = false, ended = false) => {
+      const cur = video.currentTime || latestPlaybackRef.current.currentTime || 0;
+      const dur = (isFinite(video.duration) && video.duration > 0 ? video.duration : latestPlaybackRef.current.duration) || 0;
+      if (dur <= 0 || cur < 0) return;
+
+      const now = Date.now();
+      if (!force && now - lastSavedProgressAtRef.current < 3000) return;
+      lastSavedProgressAtRef.current = now;
+
+      const pct = ended ? 100 : Math.min(99, Math.max(1, Math.round((cur / dur) * 100)));
+      onProgressUpdateRef.current?.({
+        currentTime: cur,
+        duration: dur,
+        progress: pct,
+        ended
+      });
+    };
+
     const onTimeUpdate = () => {
       setCurrentTime(video.currentTime);
+      latestPlaybackRef.current = {
+        currentTime: video.currentTime,
+        duration: isFinite(video.duration) ? video.duration : latestPlaybackRef.current.duration
+      };
       if (video.buffered.length > 0) {
         setBuffered(video.buffered.end(video.buffered.length - 1));
       }
+      emitProgress(false, false);
     };
 
     const onLoadedMetadata = () => {
       setDuration(video.duration);
+      latestPlaybackRef.current.duration = isFinite(video.duration) ? video.duration : 0;
+      if (
+        !hasRestoredTimeRef.current &&
+        initialTime &&
+        initialTime > 5 &&
+        isFinite(video.duration) &&
+        video.duration > 15 &&
+        initialTime < video.duration - 10
+      ) {
+        try {
+          video.currentTime = initialTime;
+          setCurrentTime(initialTime);
+        } catch {}
+      }
+      hasRestoredTimeRef.current = true;
       setIsBuffering(false);
       setHasError(false);
     };
@@ -351,10 +411,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({ item, episode, initial
       setIsPlaying(true);
       setHasError(false);
     };
-    const onPause = () => setIsPlaying(false);
+    const onPause = () => {
+      setIsPlaying(false);
+      emitProgress(true, false);
+    };
 
     const onEnded = () => {
       setIsPlaying(false);
+      emitProgress(true, true);
       if (nextEpisodeInfo) {
         let count = 5;
         setUpNextCountdown(count);
@@ -404,6 +468,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({ item, episode, initial
     video.addEventListener('error', onError);
 
     return () => {
+      emitProgress(true, false);
       video.removeEventListener('timeupdate', onTimeUpdate);
       video.removeEventListener('loadedmetadata', onLoadedMetadata);
       video.removeEventListener('waiting', onWaiting);
@@ -412,7 +477,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({ item, episode, initial
       video.removeEventListener('ended', onEnded);
       video.removeEventListener('error', onError);
     };
-  }, [currentServer, activeStreamUrl, nextEpisodeInfo, handlePlayNextEpisode]);
+  }, [currentServer, activeStreamUrl, nextEpisodeInfo, handlePlayNextEpisode, initialTime]);
 
   // Controls playback toggle
   const togglePlay = () => {

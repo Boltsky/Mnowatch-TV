@@ -8,6 +8,7 @@ export const SettingsScreen: React.FC = () => {
 
   const clearHistory = () => {
     localStorage.removeItem('munowatch_history');
+    window.dispatchEvent(new Event('munowatch_history_cleared'));
     setHistoryCleared(true);
     setTimeout(() => setHistoryCleared(false), 3000);
   };

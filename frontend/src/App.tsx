@@ -1,6 +1,43 @@
 import React, { useState, useEffect, useCallback, useRef, useLayoutEffect, useMemo } from 'react';
+import { Play, X } from 'lucide-react';
 import { MediaItem, CatalogRail, Episode, PlaybackServer, VjItem } from './types';
 import { api, FALLBACK_VJS } from './services/api';
+
+const WATCHLIST_KEY = 'munowatch_watchlist';
+const HISTORY_KEY = 'munowatch_history';
+const MAX_CONTINUE_WATCHING = 24;
+
+interface ContinueWatchingEntry {
+  id: string;
+  title: string;
+  posterUrl: string;
+  backdropUrl?: string;
+  vj?: string;
+  genre?: string;
+  year?: string;
+  rating?: string;
+  duration?: string;
+  description?: string;
+  isSeries?: boolean;
+  type?: 'movie' | 'series';
+  streamUrl?: string;
+  episode?: Episode;
+  currentTime?: number;
+  durationSeconds?: number;
+  progress: number;
+  timestamp: number;
+}
+
+const loadStoredList = <T,>(key: string): T[] => {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
 import { TvTopBar } from './components/common/TvTopBar';
 import { MunowatchMobileNav } from './components/common/MunowatchMobileNav';
 import { TvHeroBanner } from './components/home/TvHeroBanner';
@@ -23,8 +60,10 @@ export const App: React.FC = () => {
   const [vjList, setVjList] = useState<VjItem[]>(FALLBACK_VJS);
   const [allMovies, setAllMovies] = useState<MediaItem[]>([]);
   const [allSeries, setAllSeries] = useState<MediaItem[]>([]);
-  const [watchlist, setWatchlist] = useState<MediaItem[]>([]);
-  const [continueWatching, setContinueWatching] = useState<any[]>([]);
+  const [watchlist, setWatchlist] = useState<MediaItem[]>(() => loadStoredList<MediaItem>(WATCHLIST_KEY));
+  const [continueWatching, setContinueWatching] = useState<ContinueWatchingEntry[]>(() =>
+    loadStoredList<ContinueWatchingEntry>(HISTORY_KEY)
+  );
   const [seriesInitialVj, setSeriesInitialVj] = useState<string | null>(null);
 
   // Navigation targets
@@ -33,6 +72,7 @@ export const App: React.FC = () => {
     item: MediaItem;
     episode?: Episode;
     server?: PlaybackServer;
+    resumeTime?: number;
   } | null>(null);
 
   // Set of visited screens for Keep-Alive caching (lazy-mount on first visit, preserve thereafter)
@@ -96,6 +136,118 @@ export const App: React.FC = () => {
     prevSelectedItemRef.current = selectedItem;
     prevPlayerTargetRef.current = playerTarget;
   }, [selectedItem, playerTarget, currentScreen]);
+
+  const recordContinueWatching = useCallback(
+    (
+      item: MediaItem,
+      options?: {
+        episode?: Episode;
+        currentTime?: number;
+        duration?: number;
+        progress?: number;
+        ended?: boolean;
+      }
+    ) => {
+      setContinueWatching(prev => {
+        const stored = loadStoredList<ContinueWatchingEntry>(HISTORY_KEY);
+        const baseList = prev.length >= stored.length ? prev : stored;
+        const existing = baseList.find(i => i.id === item.id);
+        const withoutCurrent = baseList.filter(i => i.id !== item.id);
+
+        // If a standalone movie finished completely, remove it from unfinished Continue Watching
+        if (!item.isSeries && (options?.ended || (options?.progress !== undefined && options.progress >= 97))) {
+          try {
+            localStorage.setItem(HISTORY_KEY, JSON.stringify(withoutCurrent));
+          } catch {}
+          return withoutCurrent;
+        }
+
+        const isSameEpisode =
+          !item.isSeries ||
+          !options?.episode ||
+          !existing?.episode ||
+          existing.episode.id === options.episode.id ||
+          existing.episode.episodeNumber === options.episode.episodeNumber;
+
+        const nextCurrentTime =
+          options?.currentTime !== undefined
+            ? options.currentTime
+            : isSameEpisode
+              ? existing?.currentTime || 0
+              : 0;
+
+        const nextDuration =
+          options?.duration !== undefined
+            ? options.duration
+            : isSameEpisode
+              ? existing?.durationSeconds || 0
+              : 0;
+
+        const nextProgress =
+          options?.progress !== undefined
+            ? options.progress
+            : isSameEpisode
+              ? existing?.progress || 5
+              : 5;
+
+        const entry: ContinueWatchingEntry = {
+          id: item.id,
+          title: item.title,
+          posterUrl: item.posterUrl || existing?.posterUrl || '',
+          backdropUrl: item.backdropUrl || existing?.backdropUrl || item.posterUrl || '',
+          vj: item.vj || existing?.vj,
+          genre: item.genre || existing?.genre,
+          year: item.year || existing?.year,
+          rating: item.rating || existing?.rating,
+          duration: item.duration || existing?.duration,
+          description: item.description || existing?.description,
+          isSeries: item.isSeries ?? existing?.isSeries,
+          type: item.type || existing?.type,
+          streamUrl: item.streamUrl || existing?.streamUrl,
+          episode: options?.episode || (isSameEpisode ? existing?.episode : undefined),
+          currentTime: nextCurrentTime,
+          durationSeconds: nextDuration,
+          progress: nextProgress,
+          timestamp: Date.now()
+        };
+
+        const updated = [entry, ...withoutCurrent].slice(0, MAX_CONTINUE_WATCHING);
+        try {
+          localStorage.setItem(HISTORY_KEY, JSON.stringify(updated));
+        } catch {}
+        return updated;
+      });
+    },
+    []
+  );
+
+  const removeFromContinueWatching = useCallback((id: string) => {
+    setContinueWatching(prev => {
+      const updated = prev.filter(item => item.id !== id);
+      try {
+        localStorage.setItem(HISTORY_KEY, JSON.stringify(updated));
+      } catch {}
+      return updated;
+    });
+  }, []);
+
+  // Sync Continue Watching if cleared in Settings or updated in another tab
+  useEffect(() => {
+    const onCleared = () => setContinueWatching([]);
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === HISTORY_KEY) {
+        setContinueWatching(loadStoredList<ContinueWatchingEntry>(HISTORY_KEY));
+      } else if (e.key === WATCHLIST_KEY) {
+        setWatchlist(loadStoredList<MediaItem>(WATCHLIST_KEY));
+      }
+    };
+    window.addEventListener('munowatch_history_cleared', onCleared);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('munowatch_history_cleared', onCleared);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
 
   // Hash route parsing
   const parseHashRoute = useCallback(() => {
@@ -205,10 +357,27 @@ export const App: React.FC = () => {
         } catch {}
       }
       if (item) {
-        setPlayerTarget({ item });
+        const resolvedItem = item;
+        let shouldRecord = false;
+        setPlayerTarget(prev => {
+          if (prev && prev.item.id === resolvedItem.id) {
+            return prev;
+          }
+          shouldRecord = true;
+          const saved = loadStoredList<ContinueWatchingEntry>(HISTORY_KEY).find(c => c.id === resolvedItem.id);
+          return {
+            item: resolvedItem,
+            episode: saved?.episode,
+            resumeTime: saved?.currentTime || 0
+          };
+        });
+        if (shouldRecord) {
+          const saved = loadStoredList<ContinueWatchingEntry>(HISTORY_KEY).find(c => c.id === resolvedItem.id);
+          recordContinueWatching(resolvedItem, { episode: saved?.episode });
+        }
       }
     }
-  }, [parseHashRoute]);
+  }, [parseHashRoute, recordContinueWatching]);
 
   // Load catalog on mount & initialize route
   useEffect(() => {
@@ -227,18 +396,6 @@ export const App: React.FC = () => {
       const seriesRes = await api.getSeries();
       const loadedSeries = seriesRes.items || [];
       setAllSeries(loadedSeries);
-
-      // Load saved watchlist from localStorage
-      try {
-        const savedWl = localStorage.getItem('munowatch_watchlist');
-        if (savedWl) setWatchlist(JSON.parse(savedWl));
-      } catch {}
-
-      // Load continue watching
-      try {
-        const savedCw = localStorage.getItem('munowatch_history');
-        if (savedCw) setContinueWatching(JSON.parse(savedCw));
-      } catch {}
 
       // Synchronize initial route from URL hash
       await syncFromHash(loadedMovies, loadedSeries);
@@ -301,31 +458,26 @@ export const App: React.FC = () => {
     window.scrollTo({ top: 0, behavior: 'instant' });
   };
 
-  const handlePlay = (item: MediaItem, episode?: Episode, server?: PlaybackServer) => {
+  const handlePlay = (item: MediaItem, episode?: Episode, server?: PlaybackServer, explicitResumeTime?: number) => {
     if (!selectedItem) {
       const y = window.scrollY || window.pageYOffset || document.documentElement.scrollTop || 0;
       scrollPositions.current[currentScreen] = y;
     }
-    setPlayerTarget({ item, episode, server });
-    window.location.hash = `#/watch/${encodeURIComponent(item.id)}`;
 
-    // Save to Continue Watching in localStorage
-    try {
-      const existing = continueWatching.filter(i => i.id !== item.id);
-      const updated = [
-        {
-          id: item.id,
-          title: item.title,
-          posterUrl: item.posterUrl,
-          vj: item.vj,
-          progress: 35,
-          timestamp: Date.now()
-        },
-        ...existing
-      ].slice(0, 10);
-      setContinueWatching(updated);
-      localStorage.setItem('munowatch_history', JSON.stringify(updated));
-    } catch {}
+    const existingCw = continueWatching.find(i => i.id === item.id);
+    const sameEpisode =
+      !item.isSeries ||
+      !episode ||
+      !existingCw?.episode ||
+      existingCw.episode.id === episode.id ||
+      existingCw.episode.episodeNumber === episode.episodeNumber;
+    const resumeTime = explicitResumeTime !== undefined
+      ? explicitResumeTime
+      : (sameEpisode ? existingCw?.currentTime : 0);
+
+    setPlayerTarget({ item, episode, server, resumeTime });
+    window.location.hash = `#/watch/${encodeURIComponent(item.id)}`;
+    recordContinueWatching(item, { episode, currentTime: resumeTime });
   };
 
   const toggleFavorite = (item: MediaItem) => {
@@ -452,10 +604,21 @@ export const App: React.FC = () => {
           item={playerTarget.item}
           episode={playerTarget.episode}
           initialServer={playerTarget.server}
+          initialTime={playerTarget.resumeTime}
           onBack={handleBack}
           onSelectMovie={handleItemClick}
           onPlayEpisode={(item, ep) => {
-            setPlayerTarget(prev => prev ? { ...prev, item, episode: ep } : { item, episode: ep });
+            setPlayerTarget(prev => prev ? { ...prev, item, episode: ep, resumeTime: 0 } : { item, episode: ep, resumeTime: 0 });
+            recordContinueWatching(item, { episode: ep, currentTime: 0, progress: 5 });
+          }}
+          onProgressUpdate={(info) => {
+            recordContinueWatching(playerTarget.item, {
+              episode: playerTarget.episode,
+              currentTime: info.currentTime,
+              duration: info.duration,
+              progress: info.progress,
+              ended: info.ended
+            });
           }}
         />
       )}
@@ -505,32 +668,94 @@ export const App: React.FC = () => {
                   {continueWatching.length > 0 && (
                     <TvContentSection
                       title="Continue Watching"
-                      subtitle="Resume where you left off"
+                      subtitle="Resume your unfinished movies & series right where you left off"
                     >
-                      {continueWatching.map(cw => (
-                        <div
-                          key={cw.id}
-                          onClick={() => {
-                            const fullItem = allMovies.find(m => m.id === cw.id) || allSeries.find(s => s.id === cw.id) || featuredItem;
-                            if (fullItem) handlePlay(fullItem);
-                          }}
-                          className="flex-shrink-0 w-44 sm:w-56 cursor-pointer select-none tv-card-focus group rounded-xl overflow-hidden bg-[#0A192F] border border-[#1E293B]"
-                        >
-                          <div className="relative aspect-video w-full bg-[#132845] overflow-hidden">
-                            <img src={cw.posterUrl} alt={cw.title} className="w-full h-full object-cover" />
-                            {/* Progress bar */}
-                            <div className="absolute bottom-0 left-0 right-0 h-1 bg-white/20">
-                              <div className="h-full bg-[#10B981]" style={{ width: `${cw.progress || 40}%` }} />
+                      {continueWatching.map(cw => {
+                        const remainingSecs = cw.durationSeconds && cw.currentTime
+                          ? Math.max(0, Math.round(cw.durationSeconds - cw.currentTime))
+                          : 0;
+                        const remainingMins = remainingSecs > 60 ? Math.ceil(remainingSecs / 60) : 0;
+
+                        return (
+                          <div
+                            key={cw.id}
+                            onClick={() => {
+                              const catalogMatch = allMovies.find(m => m.id === cw.id) || allSeries.find(s => s.id === cw.id);
+                              const resumeItem: MediaItem = catalogMatch || {
+                                id: cw.id,
+                                title: cw.title,
+                                type: cw.type || (cw.isSeries ? 'series' : 'movie'),
+                                vj: cw.vj || 'Munowatch',
+                                genre: cw.genre || 'Translated',
+                                year: cw.year || '',
+                                rating: cw.rating || '8.5',
+                                duration: cw.duration || '',
+                                description: cw.description || '',
+                                posterUrl: cw.posterUrl,
+                                backdropUrl: cw.backdropUrl || cw.posterUrl,
+                                streamUrl: cw.streamUrl || '',
+                                isSeries: Boolean(cw.isSeries),
+                                isStreamAvailable: true
+                              };
+                              handlePlay(resumeItem, cw.episode, undefined, cw.currentTime || 0);
+                            }}
+                            className="flex-shrink-0 w-48 sm:w-60 cursor-pointer select-none tv-card-focus group rounded-xl overflow-hidden bg-[#0A192F] border border-[#1E293B] hover:border-[#10B981]/60 transition-all"
+                          >
+                            <div className="relative aspect-video w-full bg-[#132845] overflow-hidden">
+                              <img
+                                src={cw.backdropUrl || cw.posterUrl}
+                                alt={cw.title}
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                onError={(e) => {
+                                  if (cw.posterUrl && (e.target as HTMLImageElement).src !== cw.posterUrl) {
+                                    (e.target as HTMLImageElement).src = cw.posterUrl;
+                                  }
+                                }}
+                              />
+                              <div className="absolute inset-0 bg-black/25 group-hover:bg-black/40 transition-colors flex items-center justify-center">
+                                <div className="w-9 h-9 rounded-full bg-black/45 backdrop-blur-md border border-white/35 text-white flex items-center justify-center group-hover:bg-[#10B981] group-hover:text-black group-hover:border-[#10B981] transition-all">
+                                  <Play className="w-4 h-4 fill-current ml-0.5" />
+                                </div>
+                              </div>
+                              {cw.episode && (
+                                <div className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/75 backdrop-blur-sm text-[10px] font-bold text-[#34D399] border border-[#10B981]/40">
+                                  S{cw.episode.seasonNumber || 1}:E{cw.episode.episodeNumber}
+                                </div>
+                              )}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  removeFromContinueWatching(cw.id);
+                                }}
+                                className="absolute top-2 right-2 p-1 rounded-full bg-black/60 text-white/70 hover:text-white hover:bg-black/85 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
+                                aria-label={`Remove ${cw.title} from Continue Watching`}
+                                title="Remove from Continue Watching"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                              {/* Progress bar */}
+                              <div className="absolute bottom-0 left-0 right-0 h-1 bg-white/20">
+                                <div
+                                  className="h-full bg-[#10B981]"
+                                  style={{ width: `${Math.max(4, Math.min(100, cw.progress || 5))}%` }}
+                                />
+                              </div>
+                            </div>
+                            <div className="p-2.5">
+                              <h4 className="text-xs font-bold text-white truncate group-hover:text-[#34D399]">
+                                {cw.title}
+                              </h4>
+                              <div className="flex items-center justify-between text-[10px] mt-0.5">
+                                <span className="text-[#10B981] font-semibold truncate">{cw.vj || 'Translated'}</span>
+                                <span className="text-[#94A3B8] font-mono flex-shrink-0 ml-2">
+                                  {remainingMins > 0 ? `${remainingMins}m left` : `${Math.round(cw.progress || 5)}%`}
+                                </span>
+                              </div>
                             </div>
                           </div>
-                          <div className="p-2.5">
-                            <h4 className="text-xs font-bold text-white truncate group-hover:text-[#34D399]">
-                              {cw.title}
-                            </h4>
-                            <span className="text-[10px] text-[#10B981] font-semibold">{cw.vj || 'Ugandan Translated'}</span>
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </TvContentSection>
                   )}
 
