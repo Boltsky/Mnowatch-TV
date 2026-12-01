@@ -83,11 +83,23 @@ const CANDIDATE_APIS = [
   'https://munowatch-api.onrender.com/api/v1'
 ].filter((url, idx, arr) => arr.indexOf(url) === idx);
 
-async function fetchFromApi(path: string, init?: RequestInit): Promise<Response | null> {
+function createTimeoutSignal(ms: number): AbortSignal | undefined {
+  try {
+    if (typeof AbortController !== 'undefined') {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), ms);
+      return controller.signal;
+    }
+  } catch {}
+  return undefined;
+}
+
+async function fetchFromApi(path: string, timeoutMs: number = 15000): Promise<Response | null> {
   for (const base of CANDIDATE_APIS) {
     try {
       const url = `${base}${path.startsWith('/') ? path : '/' + path}`;
-      const res = await fetch(url, init);
+      const signal = createTimeoutSignal(timeoutMs);
+      const res = await fetch(url, signal ? { signal } : undefined);
       if (res.ok) return res;
     } catch {}
   }
@@ -279,7 +291,7 @@ export const FALLBACK_CATALOG: MediaItem[] = [
 export const api = {
   async getHome(): Promise<{ rails: CatalogRail[]; featured: MediaItem | null }> {
     try {
-      const res = await fetchFromApi('/catalog/home', { signal: AbortSignal.timeout(8000) });
+      const res = await fetchFromApi('/catalog/home', 18000);
       if (res && res.ok) {
         return await res.json();
       }
@@ -300,7 +312,7 @@ export const api = {
 
   async getVjs(): Promise<VjItem[]> {
     try {
-      const res = await fetchFromApi('/catalog/vjs', { signal: AbortSignal.timeout(6000) });
+      const res = await fetchFromApi('/catalog/vjs', 10000);
       if (res && res.ok) {
         const data = await res.json();
         return data.vjs || FALLBACK_VJS;
@@ -320,7 +332,7 @@ export const api = {
       if (options.sort) params.append('sort', options.sort);
 
       const qs = params.toString() ? `?${params.toString()}` : '';
-      const res = await fetchFromApi(`/catalog/movies${qs}`, { signal: AbortSignal.timeout(20000) });
+      const res = await fetchFromApi(`/catalog/movies${qs}`, 20000);
       if (res && res.ok) {
         const data = await res.json();
         return {
@@ -349,7 +361,7 @@ export const api = {
       if (options.genre) params.append('genre', options.genre);
 
       const qs = params.toString() ? `?${params.toString()}` : '';
-      const res = await fetchFromApi(`/catalog/series${qs}`, { signal: AbortSignal.timeout(20000) });
+      const res = await fetchFromApi(`/catalog/series${qs}`, 20000);
       if (res && res.ok) {
         const data = await res.json();
         return {
@@ -396,7 +408,7 @@ export const api = {
       if (title) params.append('title', title);
       if (vj) params.append('vj', vj);
 
-      const res = await fetchFromApi(`/stream/resolve?${params.toString()}`, { signal: AbortSignal.timeout(25000) });
+      const res = await fetchFromApi(`/stream/resolve?${params.toString()}`, 25000);
       if (res && res.ok) {
         const data = await res.json();
         if (data.success && data.streamUrl && !isTrailerOrIntroUrl(data.streamUrl, title) && !isTrailerOrIntroUrl(data.directUrl, title)) {
@@ -436,7 +448,7 @@ export const api = {
   async search(query: string): Promise<MediaItem[]> {
     if (!query.trim()) return [];
     try {
-      const res = await fetchFromApi(`/catalog/search?q=${encodeURIComponent(query)}`, { signal: AbortSignal.timeout(20000) });
+      const res = await fetchFromApi(`/catalog/search?q=${encodeURIComponent(query)}`, 20000);
       if (res && res.ok) {
         const data = await res.json();
         return data.items || [];
@@ -448,7 +460,7 @@ export const api = {
 
   async getTitle(id: string): Promise<MediaItem | null> {
     try {
-      const res = await fetchFromApi(`/catalog/title/${id}`, { signal: AbortSignal.timeout(10000) });
+      const res = await fetchFromApi(`/catalog/title/${id}`, 10000);
       if (res && res.ok) {
         return await res.json();
       }
@@ -459,7 +471,7 @@ export const api = {
   async getMovieDetails(id: string, title?: string): Promise<MediaItem | null> {
     try {
       const qs = title ? `?title=${encodeURIComponent(title)}` : '';
-      const res = await fetchFromApi(`/catalog/details/${id}${qs}`, { signal: AbortSignal.timeout(20000) });
+      const res = await fetchFromApi(`/catalog/details/${id}${qs}`, 20000);
       if (res && res.ok) {
         return await res.json();
       }

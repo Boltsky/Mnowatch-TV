@@ -757,10 +757,30 @@ export class CatalogService {
       totalEstimated = 400;
 
     } else {
-      // Priority 3B: General movies catalog across Twolekede (178 pages of authentic full-length movies)
-      const liveTwolekede = await this.fetchTwolekedeCatalog(false, page);
-      combined = liveTwolekede.length > 0
-        ? liveTwolekede
+      // Priority 3B: General movies catalog across Twolekede (180+ pages of authentic full-length movies)
+      // Fetch multiple Twolekede pages concurrently so desktop/MacBook grids immediately populate 50+ unique movies
+      const upstreamPages = perPage >= 36
+        ? (page === 1 ? [1, 2, 3] : [(page - 1) * 2 + 2, (page - 1) * 2 + 3])
+        : [page];
+      const fetchedBatches = await Promise.all(
+        upstreamPages.map(p => this.fetchTwolekedeCatalog(false, p))
+      );
+      const rawTwolekede = fetchedBatches.flat();
+      // Deduplicate by ID and repeated same-title+same-VJ cards
+      const seenKeys = new Set<string>();
+      const dedupedTwolekede: MediaItem[] = [];
+      for (const item of rawTwolekede) {
+        const normTitle = item.title.toLowerCase().replace(/[^a-z0-9]/g, '');
+        const normVj = (item.vj || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const key = `${normTitle}_${normVj}`;
+        if (!seenKeys.has(item.id) && !seenKeys.has(key)) {
+          seenKeys.add(item.id);
+          seenKeys.add(key);
+          dedupedTwolekede.push(item);
+        }
+      }
+      combined = dedupedTwolekede.length > 0
+        ? dedupedTwolekede
         : await this.fetchUgaWatchCatalog(1, options);
       totalEstimated = 4000;
     }
@@ -846,7 +866,14 @@ export class CatalogService {
       // Strictly ensure NO other VJs can leak into this VJ's series listing
       combined = combined.filter(i => CatalogService.isVjMatch(i.vj, options.vj!));
     } else {
-      let liveTwolekede = await this.fetchTwolekedeCatalog(true, page);
+      const perPage = options.perPage || 24;
+      const upstreamPages = perPage >= 30
+        ? [(page - 1) * 2 + 1, (page - 1) * 2 + 2]
+        : [page];
+      const fetchedBatches = await Promise.all(
+        upstreamPages.map(p => this.fetchTwolekedeCatalog(true, p))
+      );
+      const liveTwolekede = fetchedBatches.flat();
       combined = liveTwolekede.length > 0 ? liveTwolekede : await this.fetchUgaWatchCatalog(2, options);
 
       if (combined.length === 0) {
@@ -943,15 +970,45 @@ export class CatalogService {
     if (cached) return cached;
 
     // Concurrently fetch verified full-length releases across Twolekede
-    const [twolekedeLatest, twolekedeJunior, twolekedeEmmy, seriesList] = await Promise.all([
+    const [twolekedeP1, twolekedeP2, twolekedeJunior, twolekedeEmmy, twolekedeJingo, twolekedeIcep, seriesList] = await Promise.all([
       this.fetchTwolekedeCatalog(false, 1),
+      this.fetchTwolekedeCatalog(false, 2),
       this.fetchTwolekedeByVj('VJ Junior'),
       this.fetchTwolekedeByVj('VJ Emmy'),
+      this.fetchTwolekedeByVj('VJ Jingo'),
+      this.fetchTwolekedeByVj('VJ ICEP'),
       this.fetchTwolekedeCatalog(true, 1)
     ]);
 
-    // Concurrently enrich top latest releases with full genuine Twolekede descriptions & metadata
-    const topEnrichedLatest = await this.enrichItemsWithDetails(twolekedeLatest.slice(0, 10), baseUrl);
+    const dedupe = (list: MediaItem[]): MediaItem[] => {
+      const seen = new Set<string>();
+      const out: MediaItem[] = [];
+      for (const item of list) {
+        const key = `${item.title.toLowerCase().replace(/[^a-z0-9]/g, '')}_${(item.vj || '').toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+        if (!seen.has(item.id) && !seen.has(key)) {
+          seen.add(item.id);
+          seen.add(key);
+          out.push(item);
+        }
+      }
+      return out;
+    };
+
+    const twolekedeLatest = dedupe([...twolekedeP1, ...twolekedeP2]);
+
+    // Concurrently enrich top latest releases with a strict 3.5s cap so cold starts never time out
+    const enrichWithCap = async (items: MediaItem[]) => {
+      try {
+        return await Promise.race([
+          this.enrichItemsWithDetails(items, baseUrl),
+          new Promise<MediaItem[]>(resolve => setTimeout(() => resolve(items), 3500))
+        ]);
+      } catch {
+        return items;
+      }
+    };
+
+    const topEnrichedLatest = await enrichWithCap(twolekedeLatest.slice(0, 10));
     const twolekedeLatestFull = [
       ...topEnrichedLatest,
       ...twolekedeLatest.slice(10)
@@ -959,40 +1016,52 @@ export class CatalogService {
 
     const attachProxy = (items: MediaItem[]) => items.map(i => this.enrichWithServers(i, baseUrl));
 
+    const juniorClean = dedupe(twolekedeJunior);
+    const emmyClean = dedupe(twolekedeEmmy);
+    const jingoClean = dedupe(twolekedeJingo);
+    const icepClean = dedupe(twolekedeIcep);
+    const seriesClean = dedupe(seriesList);
+
     const rails: CatalogRail[] = [
       {
         id: "rail_trending",
         title: "🔥 Newly Uploaded Translated Movies",
-        items: attachProxy(twolekedeLatestFull.length > 0 ? twolekedeLatestFull.slice(0, 16) : RICH_CATALOG.filter(i => !i.isSeries).slice(0, 8))
+        items: attachProxy(twolekedeLatestFull.length > 0 ? twolekedeLatestFull.slice(0, 24) : RICH_CATALOG.filter(i => !i.isSeries).slice(0, 8))
       },
       {
         id: "rail_junior",
         title: "🎬 VJ Junior Exclusive Translations",
         vj: "VJ Junior",
-        items: attachProxy(twolekedeJunior.length > 0 ? twolekedeJunior.slice(0, 16) : RICH_CATALOG.filter(i => i.vj.includes("Junior")))
+        items: attachProxy(juniorClean.length > 0 ? juniorClean.slice(0, 24) : RICH_CATALOG.filter(i => i.vj.includes("Junior")))
       },
       {
         id: "rail_emmy",
         title: "💥 VJ Emmy Cinematic Hits",
         vj: "VJ Emmy",
-        items: attachProxy(twolekedeEmmy.length > 0 ? twolekedeEmmy.slice(0, 16) : RICH_CATALOG.filter(i => i.vj.includes("Emmy")))
+        items: attachProxy(emmyClean.length > 0 ? emmyClean.slice(0, 24) : RICH_CATALOG.filter(i => i.vj.includes("Emmy")))
+      },
+      {
+        id: "rail_icep",
+        title: "❄️ VJ ICEP Action & Blockbusters",
+        vj: "VJ ICEP",
+        items: attachProxy(icepClean.length > 0 ? icepClean.slice(0, 24) : twolekedeLatestFull.filter(i => i.vj.toLowerCase().includes("icep")).slice(0, 16))
       },
       {
         id: "rail_series",
         title: "📺 Ugandan Translated TV Series (Multi-Season)",
-        items: attachProxy(seriesList.length > 0 ? seriesList.slice(0, 16) : RICH_CATALOG.filter(i => i.isSeries))
+        items: attachProxy(seriesClean.length > 0 ? seriesClean.slice(0, 24) : RICH_CATALOG.filter(i => i.isSeries))
       },
       {
         id: "rail_jingo",
         title: "⚡ VJ Jingo Action Vault",
         vj: "VJ Jingo",
-        items: attachProxy(RICH_CATALOG.filter(i => i.vj.includes("Jingo")))
+        items: attachProxy(jingoClean.length > 0 ? jingoClean.slice(0, 24) : RICH_CATALOG.filter(i => i.vj.includes("Jingo")))
       },
       {
         id: "rail_action",
         title: "🥊 High-Octane Action & Thrillers",
         genre: "Action",
-        items: attachProxy(twolekedeLatestFull.length > 10 ? twolekedeLatestFull.slice(10, 22) : RICH_CATALOG.filter(i => i.genre.includes("Action")))
+        items: attachProxy(twolekedeLatestFull.length > 16 ? twolekedeLatestFull.slice(16, 40) : RICH_CATALOG.filter(i => i.genre.includes("Action")))
       }
     ];
 

@@ -269,14 +269,22 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({
             ))}
           </div>
 
-          {/* Automated infinite scroll sentinel */}
+          {/* Automated infinite scroll sentinel + Load More button */}
           {hasMore && (
             <div ref={sentinelRef} className="flex justify-center py-8">
-              {loadingMore && (
+              {loadingMore ? (
                 <div className="flex items-center gap-2 px-6 py-3 rounded-full bg-[#0A192F]/80 text-[#10B981] text-xs font-bold border border-[#10B981]/30">
                   <Loader2 className="w-4 h-4 animate-spin text-[#10B981]" />
                   <span>Loading more {activeTab === 'VJ' ? selectedVj : selectedGenre}...</span>
                 </div>
+              ) : (
+                <button
+                  onClick={handleLoadMore}
+                  className="flex items-center gap-2 px-6 py-3 rounded-full bg-[#0A192F] hover:bg-[#10B981] text-white hover:text-black text-xs font-bold border border-[#10B981]/40 transition-all shadow-lg active:scale-95"
+                >
+                  <ArrowDownCircle className="w-4 h-4" />
+                  <span>Load More Titles</span>
+                </button>
               )}
             </div>
           )}

@@ -69,6 +69,13 @@ export const MoviesScreen: React.FC<MoviesScreenProps> = ({ movies: initialMovie
     return items;
   }, [movieList, selectedVj, selectedYear]);
 
+  // Sync initialMovies when passed asynchronously on mount
+  useEffect(() => {
+    if (!selectedVj && !selectedYear && sortMode === 'LATEST' && initialMovies && initialMovies.length > 0 && movieList.length === 0) {
+      setMovieList(initialMovies);
+    }
+  }, [initialMovies, selectedVj, selectedYear, sortMode, movieList.length]);
+
   // Fetch initial/filtered page 1
   const fetchPageOne = useCallback(async () => {
     setLoading(true);
@@ -76,14 +83,14 @@ export const MoviesScreen: React.FC<MoviesScreenProps> = ({ movies: initialMovie
     try {
       const res = await api.getMovies({
         page: 1,
-        perPage: 24,
+        perPage: 48,
         year: selectedYear || undefined,
         vj: selectedVj || undefined,
         sort: sortMode
       });
       const cleanItems = (res.items || []).filter(i => !isTrailerOnly(i));
       setMovieList(cleanItems);
-      setHasMore(cleanItems.length >= 12);
+      setHasMore(res.hasMore ?? (cleanItems.length >= 10));
     } catch {
       if (selectedVj || selectedYear) {
         setMovieList([]);
@@ -106,7 +113,7 @@ export const MoviesScreen: React.FC<MoviesScreenProps> = ({ movies: initialMovie
     try {
       const res = await api.getMovies({
         page: nextPage,
-        perPage: 24,
+        perPage: 48,
         year: selectedYear || undefined,
         vj: selectedVj || undefined,
         sort: sortMode
@@ -120,7 +127,7 @@ export const MoviesScreen: React.FC<MoviesScreenProps> = ({ movies: initialMovie
           return [...prev, ...newItems];
         });
         setPage(nextPage);
-        setHasMore(cleanItems.length >= 10);
+        setHasMore(res.hasMore ?? (cleanItems.length >= 10));
       } else {
         setHasMore(false);
       }
@@ -290,7 +297,7 @@ export const MoviesScreen: React.FC<MoviesScreenProps> = ({ movies: initialMovie
       </div>
 
       {/* Loading indicator for page 1 */}
-      {loading ? (
+      {loading && displayedMovies.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-24 space-y-3">
           <Loader2 className="w-10 h-10 text-[#10B981] animate-spin" />
           <p className="text-sm font-semibold text-[#94A3B8]">Querying live Ugandan translated movies index...</p>
@@ -346,14 +353,22 @@ export const MoviesScreen: React.FC<MoviesScreenProps> = ({ movies: initialMovie
             ))}
           </div>
 
-          {/* Automated infinite scroll sentinel */}
+          {/* Automated infinite scroll sentinel + manual Load More button */}
           {hasMore && (
             <div ref={sentinelRef} className="flex justify-center py-8">
-              {loadingMore && (
+              {loadingMore ? (
                 <div className="flex items-center gap-2 px-6 py-3 rounded-full bg-[#0A192F]/80 text-[#10B981] text-xs font-bold border border-[#10B981]/30">
                   <Loader2 className="w-4 h-4 animate-spin text-[#10B981]" />
                   <span>Loading more movies...</span>
                 </div>
+              ) : (
+                <button
+                  onClick={handleLoadMore}
+                  className="flex items-center gap-2 px-6 py-3 rounded-full bg-[#0A192F] hover:bg-[#10B981] text-white hover:text-black text-xs font-bold border border-[#10B981]/40 transition-all shadow-lg active:scale-95"
+                >
+                  <ArrowDownCircle className="w-4 h-4" />
+                  <span>Load More Movies</span>
+                </button>
               )}
             </div>
           )}

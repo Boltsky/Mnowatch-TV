@@ -382,18 +382,28 @@ export const App: React.FC = () => {
   // Load catalog on mount & initialize route
   useEffect(() => {
     const loadData = async () => {
-      const data = await api.getHome();
+      const [data, vjs, moviesP1, moviesP2, seriesRes] = await Promise.all([
+        api.getHome(),
+        api.getVjs(),
+        api.getMovies({ page: 1, perPage: 48 }),
+        api.getMovies({ page: 2, perPage: 48 }),
+        api.getSeries({ page: 1, perPage: 36 })
+      ]);
+
       setHomeRails(data.rails);
       if (data.featured) setFeaturedItem(data.featured);
-
-      const vjs = await api.getVjs();
       setVjList(vjs);
 
-      const moviesRes = await api.getMovies();
-      const loadedMovies = moviesRes.items || [];
+      const seenMovieIds = new Set<string>();
+      const loadedMovies: MediaItem[] = [];
+      for (const m of [...(moviesP1.items || []), ...(moviesP2.items || [])]) {
+        if (!seenMovieIds.has(m.id)) {
+          seenMovieIds.add(m.id);
+          loadedMovies.push(m);
+        }
+      }
       setAllMovies(loadedMovies);
 
-      const seriesRes = await api.getSeries();
       const loadedSeries = seriesRes.items || [];
       setAllSeries(loadedSeries);
 
@@ -780,7 +790,7 @@ export const App: React.FC = () => {
                     title="Latest Translated Movies"
                     subtitle="Freshly dubbed and updated releases"
                   >
-                    {allMovies.slice(0, 10).map(movie => (
+                    {allMovies.slice(0, 36).map(movie => (
                       <TvMediaCard
                         key={movie.id}
                         item={movie}
